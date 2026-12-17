@@ -41,20 +41,37 @@ ELIGIBLE_TOI = 13.0
 
 # ------------------------------------------------------------------ ingest
 def bulk_skaters(season):
-    seen, start = {}, 0
-    while True:
-        url = (f"{ing.STATS}/skater/summary?limit=100&start={start}"
-               f"&cayenneExp=seasonId={season}")
-        d = ing.get(url)
-        rows = d["data"]
-        if not rows:
-            break
-        for r in rows:
-            if r.get("positionCode") != "G":
-                seen[r["playerId"]] = {"playerId": r["playerId"],
-                                      "name": r["skaterFullName"],
-                                      "pos": r["positionCode"]}
-        start += 100
+    """Discover current NHL skaters from official team rosters.
+
+    Replaced the stats-API summary query on 2026-12-17: api.nhle.com/stats
+    began returning 400 "Unsupported request (SEASON)" for the seasonId
+    filter that had worked through 2026-12-16, for every season and every
+    query form tried. Roster discovery also catches a call-up before his
+    first game, not after. Fail-degraded: per-team errors are logged and
+    skipped; refresh_ingest() still unions in cached + previously
+    predicted players, so the slate builds even if discovery returns [].
+    """
+    seen, failed = {}, []
+    for t in TEAMS_32:
+        try:
+            d = ing.get(f"{ing.WEB}/roster/{t}/current")
+            for grp in ("forwards", "defensemen"):
+                for pl in d.get(grp, []):
+                    pid = int(pl["id"])
+                    seen[pid] = {
+                        "playerId": pid,
+                        "name": (f"{pl['firstName']['default']} "
+                                 f"{pl['lastName']['default']}"),
+                        "pos": pl["positionCode"],
+                    }
+        except Exception as e:
+            failed.append(t)
+            print(f"WARNING: roster discovery failed for {t} "
+                  f"({str(e)[:100]})", flush=True)
+    if failed:
+        print(f"WARNING: roster discovery incomplete "
+              f"({len(failed)}/32 teams failed: {', '.join(failed)}); "
+              "cached + predicted players still covered", flush=True)
     return [seen[k] for k in sorted(seen)]
 
 
